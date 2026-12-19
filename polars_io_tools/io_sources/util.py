@@ -633,15 +633,22 @@ if POLARS_HAS_LAZYFRAME_RESOLVER:
             predicate = functools.reduce(operator.and_, (f.expr for f in filters)) if filters else None
             columns = None if projection is None else list(dict.fromkeys([*projection, *filter_columns]))
             try:
-                lf = self._build(predicate, columns)
+                # When a row limit is present, it must apply to the unfiltered
+                # concatenation (limit before filter), so do not prune branches by
+                # predicate first. Without a limit, branch pruning by predicate is
+                # correct and important for performance.
+                if limit is not None:
+                    lf = self._build(None, columns)
+                else:
+                    lf = self._build(predicate, columns)
             except Exception as e:
                 raise pl.exceptions.ComputeError(f"{type(self).__name__} failed: {e.__class__.__name__}: {e}") from e
+            if limit is not None:
+                lf = lf.head(limit)
             if predicate is not None:
                 lf = lf.filter(predicate)
             if columns is not None:
                 lf = lf.select(columns) if columns else lf.drop("*")
-            if limit is not None:
-                lf = lf.head(limit)
             version_key = uuid.uuid4().hex if self._always_resolve else None
             return lf, ResolvedLazyFrameProps(version_key=version_key, applied_filters=range(len(filters)))
 

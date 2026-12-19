@@ -463,6 +463,41 @@ def test_concat_named_pruning_matches_concat(case: PruningMatchesConcatCase):
     assert_frame_equal(cpl.concat_named(case.lf_dict, ["k"], **case.kwargs).filter(case.pred).collect(), expected)
 
 
+def test_concat_named_limit_before_filter():
+    """Regression test for limit-before-filter bug: head(n).filter(p) must apply
+    the row limit to the unfiltered concatenation, not to the predicate-pruned
+    result. Without the fix, branch pruning by predicate happens before limit,
+    dropping rows that fall within the first n rows of the full concat.
+    """
+    lf_dict = {
+        ("foo",): pl.LazyFrame({"value": list(range(100))}),
+        ("bar",): pl.LazyFrame({"value": [1000, 1001, 1002]}),
+    }
+    lf = cpl.concat_named(lf_dict, ["source"])
+
+    # head(5).filter(source=="bar"): first 5 rows are all foo, so filter finds none
+    result = lf.head(5).filter(pl.col("source") == "bar").collect()
+    assert len(result) == 0
+    assert result.columns == ["value", "source"]
+
+    # head(101).filter(source=="bar"): first 101 rows include the first bar row
+    result = lf.head(101).filter(pl.col("source") == "bar").collect()
+    assert_frame_equal(result, pl.DataFrame({"value": [1000], "source": ["bar"]}))
+
+    # head(100).filter(source=="bar"): first 100 rows are all foo
+    result = lf.head(100).filter(pl.col("source") == "bar").collect()
+    assert len(result) == 0
+    assert result.columns == ["value", "source"]
+
+    # Match native polars behavior for head+filter on a plain concat
+    native = pl.concat([
+        pl.LazyFrame({"value": list(range(100))}).with_columns(pl.lit("foo").alias("source")),
+        pl.LazyFrame({"value": [1000, 1001, 1002]}).with_columns(pl.lit("bar").alias("source")),
+    ])
+    expected = native.head(101).filter(pl.col("source") == "bar").collect()
+    assert_frame_equal(lf.head(101).filter(pl.col("source") == "bar").collect(), expected)
+
+
 @pytest.mark.skipif(not POLARS_HAS_COLLECT_BATCHES, reason="collect_batches requires Polars >= 1.34.0")
 def test_collect_batches_concat_named_yields_equal():
     lf1 = pl.LazyFrame({"a": [1, 2, 3], "b": [10, 20, 30]})
